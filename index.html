@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ML-KEM from scratch</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a lab write-up that lets you run the experiment; clinical, exact, no hype.
+   IDEA: a cryptography lab notebook whose figures are live: every key on the page is computed in your browser.
+   PICTURE: ring plots, 256 spokes per polynomial, because in R_q the coefficients wrap round (X^256 = -1).
+   COLOUR and TYPE: deep green field, lime-white, coral for trouble; plum = secret, green = public, amber = noise. Inter Tight + Inter.
+   LAYOUT: green hero with the live ring and key figures, then white bands: labs in FIPS 203 order, measured results, the build. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1714);--ink:light-dark(#14201c,#e6efe9);--ink2:light-dark(#53625c,#9fb1a8);--rule:light-dark(#dfe6e2,#26332e);--soft:light-dark(#f3f6f4,#16211d);
+--green:#00463c;--lime:#e6f5c8;--coral:#ff6f59;--pub:light-dark(#0b7a63,#4fd1ae);--sec:light-dark(#9c2f6b,#e486bb);--noise:light-dark(#b97800,#f0b84a);--ok:light-dark(#0b7a63,#4fd1ae)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;font-weight:700;line-height:1.05;text-wrap:balance;margin:0 0 12px}
+h2{font-size:clamp(28px,3.4vw,40px)}h3{font-size:20px;margin-top:28px}
+p{max-width:68ch}.mut{color:var(--ink2)}.small{font-size:13px}
+.band{padding:clamp(28px,4vw,64px) max(5vw,16px)}.wrap{max-width:1240px;margin:0 auto}
+.fig{position:relative;min-height:300px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+pre,.scroll{overflow-x:auto}code,.hex{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;overflow-wrap:anywhere}
+html{scroll-padding-top:72px}
+button{font:600 15px Inter,sans-serif;min-height:44px;padding:0 18px;border-radius:8px;border:1.5px solid var(--ink);background:var(--ink);color:var(--bg);cursor:pointer}
+button.q{background:transparent;color:var(--ink)}button:disabled{opacity:.55;cursor:progress}
+:focus-visible{outline:3px solid var(--coral);outline-offset:2px}
+input,select{font:16px Inter,sans-serif;min-height:44px;padding:0 10px;border:1.5px solid var(--ink2);border-radius:8px;background:var(--bg);color:var(--ink)}
+.row{display:flex;flex-wrap:wrap;gap:10px 12px;align-items:center;margin:14px 0}
+table{border-collapse:collapse;width:100%;font-size:14px}th,td{padding:8px 10px;border-bottom:1px solid var(--rule);text-align:right;white-space:nowrap}th:first-child,td:first-child{text-align:left}th{color:var(--ink2);font-weight:600}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal}.stack td:empty{display:none}}
+</style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script></head><body>
+
+<style>
+.hero{background:var(--green);color:var(--lime)}
+.hero .grid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr);gap:clamp(20px,4vw,56px);align-items:center}
+.hero h1{font-size:clamp(34px,4.6vw,52px);color:#fff}
+.hero p{color:var(--lime);font-size:17px}
+#heroRing{aspect-ratio:1;max-width:460px;width:100%;margin-inline:auto}
+#heroRing svg{width:100%;height:100%}
+.figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:1px solid #2c6b5f;margin-top:28px}
+.figs div{padding:14px 12px 0 0}.figs b{display:block;font:700 clamp(24px,3vw,34px)/1.1 "Inter Tight",sans-serif;color:#fff}.figs span{font-size:13px;color:var(--lime)}
+.nav{display:flex;gap:6px 18px;flex-wrap:wrap;margin-top:22px}.nav a{color:#fff;font-weight:600;text-decoration:none;border-bottom:1px solid #6fa99c;padding-bottom:2px}
+.cap{font-size:13px;color:var(--lime);text-align:center;margin-top:6px}
+@media(max-width:860px){.hero .grid{grid-template-columns:1fr}.figs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+<header class="band hero"><div class="wrap grid">
+  <div>
+    <h1>ML-KEM built from the standard up, and it matches NIST byte for byte</h1>
+    <p>A from-scratch implementation of FIPS 203, the US post-quantum key-encapsulation standard: every algorithm written line by line in Python, ported here to JavaScript, checked against NIST's official vectors and two independent libraries. Everything below runs live in your browser.</p>
+    <div class="figs">
+      <div><b>240 / 240</b><span>official NIST test cases pass</span></div>
+      <div><b>2</b><span>independent libraries agree byte for byte</span></div>
+      <div><b>2.6 ms</b><span>full handshake, native backend</span></div>
+      <div><b>~200×</b><span>cost of pure Python vs C</span></div>
+    </div>
+    <nav class="nav" aria-label="Sections"><a href="#keys">Make a key</a><a href="#break">Try to break it</a><a href="#noise">Noise</a><a href="#mitm">Man in the middle</a><a href="#nist">Run NIST's tests</a><a href="#results">Measurements</a><a href="#build">How it was built</a></nav>
+  </div>
+  <div><div id="heroRing" role="img" aria-label="Ring plot of a freshly generated public polynomial"></div><p class="cap" id="heroCap">t̂[0] of an ML-KEM-768 key generated just now</p></div>
+</div></header>
+
+<style>
+.seg{display:inline-flex;border:1.5px solid var(--ink);border-radius:8px;overflow:hidden}.seg button{border:0;border-radius:0;background:transparent;color:var(--ink);min-height:42px}.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.rings{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:18px;margin:16px 0}
+.rg{margin:0;text-align:center;font-size:13px;color:var(--ink2)}.rg b{display:block;color:var(--ink);font:700 16px "Inter Tight",sans-serif}.rg svg{width:100%;aspect-ratio:1}
+.kv{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;font-size:14px;margin:12px 0}.kv dt{color:var(--ink2)}.kv dd{margin:0;font:13px/1.5 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+.p{color:var(--pub)}.s{color:var(--sec)}
+.parts{display:grid;gap:6px;margin:8px 0}.parts div{border-left:4px solid;padding:6px 10px;font-size:13px;background:var(--soft)}.parts div.p{border-color:var(--pub)}.parts div.s{border-color:var(--sec)}.parts b{color:var(--ink);font-weight:600}.parts code{display:block;color:var(--ink2)}
+.key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px}.key span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;background:currentColor}
+@media(max-width:600px){.kv{grid-template-columns:1fr}.kv dd{margin-bottom:6px}}
+</style>
+<section class="band" id="keys"><div class="wrap">
+  <h2>Make a key pair and look inside it</h2>
+  <p>Two random seeds d and z go in. (ρ, σ) = G(d ‖ k); the public seed ρ grows into a k×k matrix Â of random-looking polynomials, the secret seed σ gives small polynomials s and e, and the public key is t̂ = Â·ŝ + ê. Hiding small secrets inside a large random-looking t̂ is the Module-LWE problem that makes ML-KEM hard to break.</p>
+  <div class="key"><span class="p">public, safe to send</span><span class="s">secret, never leaves</span><span style="color:var(--noise)">noise</span></div>
+  <div class="row"><div class="seg" role="group" aria-label="Parameter set" id="seg"></div><button id="bKey">Generate a key pair</button><span class="mut small" id="keyMs"></span></div>
+  <div id="keyOut"><p class="mut">Press the button: a new key is generated in your browser, with every intermediate value shown.</p></div>
+</div></section>
+
+<style>
+.flow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:16px 0}.flow div{border-top:4px solid var(--rule);padding:10px 12px 0 0;font-size:14px}.flow b{display:block;font:700 16px "Inter Tight",sans-serif}.flow .hit{border-color:var(--pub)}.flow .miss{border-color:var(--coral)}
+.verdict{font:700 clamp(20px,2.4vw,26px)/1.2 "Inter Tight",sans-serif;margin:10px 0}.verdict.ok{color:var(--ok)}.verdict.bad{color:var(--coral)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,260px);gap:24px;align-items:start}
+@media(max-width:760px){.flow{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:12px}.two{grid-template-columns:1fr}}
+</style>
+<section class="band" id="break" style="background:var(--soft)"><div class="wrap">
+  <h2>Encapsulate, then try to break the ciphertext</h2>
+  <p>The sender picks a random message m, derives (K, r) = G(m ‖ H(ek)) and encrypts m with r. The receiver decrypts to m′ and then <b>encrypts it again</b>. Only if the result equals the ciphertext it received does it return K. Any other ciphertext gets K̄ = J(z ‖ c): no error, nothing to learn. Flip one bit and watch which step catches it.</p>
+  <div class="row"><button id="bEnc">Encapsulate to the key above</button></div>
+  <div class="row"><label for="fb">Flip byte</label><input id="fb" type="number" value="5" min="0" style="width:100px"><label for="fbit">bit</label><select id="fbit"><option>0</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option selected>7</option></select><button class="q" id="bFlip">Flip it and decapsulate</button><button class="q" id="bDec">Decapsulate unchanged</button></div>
+  <p class="mut small">Try byte 5, bit 0: rounding often absorbs a low-bit change so m′ is still right, yet re-encryption notices and the ciphertext is rejected.</p>
+  <div id="encOut"></div><div id="decOut"></div>
+</div></section>
+
+<section class="band" id="noise"><div class="wrap">
+  <h2>Why decryption works: the noise budget</h2>
+  <p>Decryption leaves the message plus a little noise, and rounds. It is correct while every noise coefficient stays inside ±q/4 = ±832. Encrypt the all-zero message many times with fresh keys and see how much room there is.</p>
+  <div class="row"><select id="nTr" aria-label="Number of encryptions"><option>20</option><option selected>50</option><option>150</option></select><button id="bNoise">Measure noise</button><span class="mut small" id="nProg"></span></div>
+  <div class="fig" id="nFig" style="min-height:260px"><svg></svg></div>
+  <p id="nTxt" class="mut">FIPS 203 puts the real failure rate near 2⁻¹³⁹ (ML-KEM-512) to 2⁻¹⁷⁵ (ML-KEM-1024): far too rare to ever see by sampling.</p>
+</div></section>
+
+<style>
+.seq{list-style:none;padding:0;margin:14px 0}.seq li{display:grid;grid-template-columns:84px minmax(0,1fr) 84px;gap:10px;align-items:center;padding:5px 0;font-size:14px}
+.seq .w{font-weight:600}.seq .w.r{text-align:right}.seq .a{border-bottom:2px solid var(--ink2);text-align:center;padding-bottom:2px}.seq .a.m{border-color:var(--coral)}.seq small{color:var(--ink2)}
+</style>
+<section class="band" id="mitm" style="background:var(--soft)"><div class="wrap">
+  <h2>A key exchange, and the attack ML-KEM cannot stop</h2>
+  <p>A tiny protocol: the server sends a fresh public key, the client encapsulates, both turn K into two AES-256-GCM keys with HKDF over the whole transcript. Then put Mallory in the middle. ML-KEM agrees a key with whoever answers; nothing proves who that was. Real protocols add signatures for that.</p>
+  <div class="row"><label for="msg">Client's message</label><input id="msg" value="my password is hunter2" maxlength="80" style="width:min(320px,100%)"></div>
+  <div class="row"><button id="hHon">Honest handshake</button><button class="q" id="hTam">Tamper with the ciphertext</button><button class="q" id="hMit">Put Mallory in the middle</button></div>
+  <div id="hOut"></div>
+</div></section>
+
+<section class="band" id="nist"><div class="wrap">
+  <h2>Run NIST's official tests in your browser</h2>
+  <p>The two vector files from NIST's ACVP server (keyGen and encapDecap, revision FIPS203) are published with this page. Run all 240 cases against the JavaScript port: key generation, encapsulation, decapsulation including modified ciphertexts, and both input checks.</p>
+  <div class="row"><button id="bNist">Run all 240 cases</button><span class="mut small" id="nistProg"></span></div>
+  <div id="nistOut" class="scroll"></div>
+</div></section>
+
+<style>
+.charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px}
+.lg{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:var(--ink2)}.lg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
+@media(max-width:860px){.charts{grid-template-columns:1fr}}
+</style>
+<section class="band" id="results" style="background:var(--soft)"><div class="wrap">
+  <h2>Measured on a Windows laptop: Python is about 200 times slower than C, and TCP mattered more than maths</h2>
+  <p class="mut small">Python 3.14.4, liboqs 0.16.0 via liboqs-python, pyca/cryptography 50.0.1. Medians of 100 (pure Python) or 2,000 (native) single calls; handshakes over TCP on localhost. These are the project's recorded results, not recomputed here.</p>
+  <div class="lg" id="lg"></div>
+  <div class="charts">
+    <div><h3>Latency per operation, ML-KEM-768</h3><div class="fig" id="cLat"><svg></svg></div></div>
+    <div><h3>Handshakes per second as clients are added</h3><div class="fig" id="cConc"><svg></svg></div></div>
+  </div>
+  <h3>All operations, all parameter sets (median µs, p95 in brackets)</h3>
+  <div class="scroll" id="tBench"></div>
+  <h3>What the numbers say</h3>
+  <ul id="findings"></ul>
+</div></section>
+
+<style>
+.ms{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:0 28px;list-style:none;padding:0;counter-reset:m}
+.ms li{border-top:1px solid var(--rule);padding:10px 0;font-size:14px;counter-increment:m}.ms li b{display:block}.ms li b::before{content:counter(m) ". ";color:var(--ink2)}
+.claims td:first-child{font-weight:600}.claims td{white-space:normal;text-align:left}
+footer{border-top:1px solid var(--rule)}
+</style>
+<section class="band" id="build"><div class="wrap">
+  <h2>How it was built: ten milestones, each checked before the next</h2>
+  <ol class="ms">
+    <li><b>Baseline</b>liboqs 0.16.0 built and wrapped; sizes checked against FIPS 203 Table 3</li>
+    <li><b>Serialization</b>tagged container so a 1,568-byte key is never mistaken for a 1,568-byte ciphertext</li>
+    <li><b>Ring and NTT</b>R_q = Z_q[X]/(X²⁵⁶+1), seven-layer incomplete NTT, Algorithms 9–12</li>
+    <li><b>Primitives</b>SHA-3/SHAKE functions, rejection and binomial sampling, encoding, compression</li>
+    <li><b>K-PKE</b>Algorithms 13–15; decrypts other libraries' ciphertexts</li>
+    <li><b>ML-KEM</b>Fujisaki–Okamoto transform with implicit rejection, Algorithms 16–21</li>
+    <li><b>Conformance</b>NIST ACVP vectors: 240 of 240</li>
+    <li><b>Benchmarks</b>three implementations, mean, median, p95, memory</li>
+    <li><b>Application</b>HKDF + AES-256-GCM handshake over TCP, concurrency and latency</li>
+    <li><b>Report</b>generated from the measured CSV files, so every number is traceable</li>
+  </ol>
+  <h3>What is and is not claimed</h3>
+  <div class="scroll"><table class="claims stack"><thead><tr><th>Claim</th><th>Evidence</th></tr></thead><tbody>
+    <tr><td>Algorithmic correctness</td><td>Property tests: NTT equals schoolbook multiplication, exact binomial distribution, compression bounds, noise below q/4</td></tr>
+    <tr><td>Interoperability</td><td>Byte-identical keys, ciphertexts, shared secrets and rejection keys with liboqs and pyca/cryptography</td></tr>
+    <tr><td>Conformance</td><td>All 240 official NIST ACVP cases, in Python and in this JavaScript port</td></tr>
+    <tr><td>Side-channel resistance</td><td><b>Not claimed.</b> Neither the Python nor the JavaScript code is constant-time. Never use them for real keys.</td></tr>
+    <tr><td>Authentication</td><td><b>Not provided by ML-KEM.</b> The man-in-the-middle demo above shows why protocols add signatures.</td></tr>
+  </tbody></table></div>
+  <h3>Run the full project yourself</h3>
+<pre><code>python scripts/check_env.py --oqs     # Python, compiler, liboqs
+python -m pytest -q                   # 328 tests
+python experiments/m7_acvp_conformance.py
+python experiments/m8_benchmarks.py
+python scripts/ui.py                  # local learning UI with liboqs cross-checks</code></pre>
+</div></section>
+<footer class="band"><div class="wrap mut small">Educational project. The JavaScript here is a direct port of the project's Python implementation and passes the same NIST vectors; it is not constant-time and must not protect real data. Standard: NIST FIPS 203 (2024). Test vectors: NIST CAVP, usnistgov/ACVP-Server.</div></footer>
+
+<script src="mlkem.js"></script>
+<script>
+{
+const M = window.MLKEM, Q = 3329, $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const col = n => { const v = css(n); const m = v.match(/light-dark\((.*),(.*)\)/); return m ? (matchMedia("(prefers-color-scheme: dark)").matches && document.documentElement.dataset.theme !== "light" || document.documentElement.dataset.theme === "dark" ? m[2] : m[1]).trim() : v; };
+const tick = () => new Promise(r => setTimeout(r, 0));
+const S = { p: M.PARAMS["ML-KEM-768"], kg: null, enc: null };
+
+function ringSVG(vals, color, scale, limit) {
+  const c = 100, r0 = 58, sp = 34; let s = `<svg viewBox="0 0 200 200">`;
+  s += `<circle cx="100" cy="100" r="${r0}" fill="none" stroke="${color}" stroke-opacity=".25"/>`;
+  if (limit) for (const v of [limit, -limit]) { const r = r0 + sp * v / scale; if (r > 0) s += `<circle cx="100" cy="100" r="${r}" fill="none" stroke="${col("--coral")}" stroke-dasharray="3 3"/>`; }
+  vals.forEach((v, i) => { const a = i / vals.length * 2 * Math.PI - Math.PI / 2, r1 = r0 + sp * Math.max(-1.6, Math.min(1.6, v / scale));
+    s += `<line x1="${(c + r0 * Math.cos(a)).toFixed(1)}" y1="${(c + r0 * Math.sin(a)).toFixed(1)}" x2="${(c + r1 * Math.cos(a)).toFixed(1)}" y2="${(c + r1 * Math.sin(a)).toFixed(1)}" stroke="${color}" stroke-width="1.1" stroke-linecap="round"/>`; });
+  return s + `</svg>`;
+}
+const rg = (t, sub, v, color, scale, limit) => `<figure class="rg"><b>${t}</b>${ringSVG(v, color, scale, limit)}<figcaption>${sub}</figcaption></figure>`;
+const cen = a => a.map(M.centered);
+const short = h => h.length > 72 ? h.slice(0, 72) + "…" : h;
+function parts(bytes, spec) { let o = 0; return `<div class="parts">${spec.map(([n, len, k]) => { const h = M.hex(bytes.subarray(o, o + len)); o += len; return `<div class="${k}"><b>${n}</b>, ${len} bytes<code>${short(h)}</code></div>`; }).join("")}</div>`; }
+
+/* hero: a real key, generated on load */
+{ const kg = M.keygen(S.p); $("#heroRing").innerHTML = ringSVG(cen(kg.th[0]), "#e6f5c8", Q / 2); }
+
+/* parameter selector */
+function seg() { $("#seg").innerHTML = Object.keys(M.PARAMS).map(n => `<button aria-pressed="${n === S.p.name}" data-n="${n}">${n.slice(7)}</button>`).join("");
+  $("#seg").querySelectorAll("button").forEach(b => b.onclick = () => { S.p = M.PARAMS[b.dataset.n]; S.kg = S.enc = null; $("#encOut").innerHTML = $("#decOut").innerHTML = ""; seg(); }); }
+seg();
+
+$("#bKey").onclick = () => {
+  const t0 = performance.now(), kg = M.keygen(S.p), ms = performance.now() - t0, p = S.p, k = p.k;
+  S.kg = kg; S.enc = null; $("#encOut").innerHTML = $("#decOut").innerHTML = ""; $("#fb").max = p.ct - 1;
+  $("#keyMs").textContent = `${p.name}, ${ms.toFixed(1)} ms in this browser`;
+  $("#keyOut").innerHTML = `<dl class="kv"><dt>d, secret seed</dt><dd class="s">${M.hex(kg.d)}</dd><dt>z, rejection secret</dt><dd class="s">${M.hex(kg.z)}</dd><dt>ρ, public seed</dt><dd class="p">${M.hex(kg.rho)}</dd><dt>σ, secret seed</dt><dd class="s">${M.hex(kg.sigma)}</dd></dl>
+  <div class="rings">${rg("Â[0][0]", "uniform mod q: looks random", cen(kg.A[0][0]), col("--pub"), Q / 2)}
+  ${kg.s.map((x, i) => rg(`s[${i}]`, `small: −${p.eta1}…${p.eta1}`, cen(x), col("--sec"), 3)).join("")}
+  ${kg.e.map((x, i) => rg(`e[${i}]`, "small noise", cen(x), col("--noise"), 3)).join("")}
+  ${rg("t̂[0]", "Â·ŝ + ê: random again", cen(kg.th[0]), col("--pub"), Q / 2)}</div>
+  <p class="mut small">Secrets are drawn on a ±3 scale, public values on ±q/2. Spokes outward are positive coefficients, inward negative.</p>
+  <h3>Encapsulation key, public</h3>${parts(kg.ek, [["t̂, ByteEncode₁₂", 384 * k, "p"], ["ρ", 32, "p"]])}
+  <h3>Decapsulation key, secret</h3>${parts(kg.dk, [["ŝ", 384 * k, "s"], ["copy of ek", 384 * k + 32, "p"], ["H(ek)", 32, "p"], ["z", 32, "s"]])}`;
+};
+
+function needKey(el) { if (!S.kg) { el.innerHTML = `<p class="verdict bad">Generate a key pair first, in the section above.</p>`; return true; } return false; }
+$("#bEnc").onclick = () => {
+  if (needKey($("#encOut"))) return;
+  const e = M.encaps(S.p, S.kg.ek); S.enc = e; $("#decOut").innerHTML = "";
+  $("#encOut").innerHTML = `<dl class="kv"><dt>m, random message</dt><dd class="s">${M.hex(e.m)}</dd><dt>K, shared secret</dt><dd class="s">${M.hex(e.K)}</dd><dt>r, encryption randomness</dt><dd class="s">${M.hex(e.r)}</dd></dl>
+  ${parts(e.ct, [["c₁ = Compress(u)", 32 * S.p.du * S.p.k, "p"], ["c₂ = Compress(v)", 32 * S.p.dv, "p"]])}`;
+};
+function dec(flip) {
+  if (needKey($("#decOut"))) return;
+  if (!S.enc) $("#bEnc").click();
+  let ct = S.enc.ct.slice(), note = "";
+  if (flip) { const i = Math.max(0, Math.min(ct.length - 1, +$("#fb").value | 0)), b = +$("#fbit").value; ct[i] ^= 1 << b;
+    note = `<p>Flipped bit ${b} of byte ${i}, in ${i < 32 * S.p.du * S.p.k ? "c₁" : "c₂"}.</p>`; }
+  const t0 = performance.now(), r = M.decaps(S.p, S.kg.dk, ct), ms = performance.now() - t0;
+  const sameM = M.eq(r.m2, S.enc.m), ok = M.eq(r.K, S.enc.K);
+  const mx = Math.max(...r.noise.map(Math.abs));
+  $("#decOut").innerHTML = `${note}<div class="flow">
+    <div class="${sameM ? "hit" : "miss"}"><b>1. Decrypt</b>m′ ${sameM ? "equals" : "differs from"} the sent m</div>
+    <div class="hit"><b>2. Re-derive</b>(K′, r′) = G(m′ ‖ H(ek))</div>
+    <div class="${r.same ? "hit" : "miss"}"><b>3. Re-encrypt</b>${r.same ? "c′ equals c" : `c′ ≠ c, ${r.bytesDiffer} byte${r.bytesDiffer === 1 ? "" : "s"} differ`}</div>
+    <div class="${r.same ? "hit" : "miss"}"><b>4. Return</b>${r.same ? "K′" : "K̄ = J(z ‖ c)"}</div></div>
+  <div class="two"><div><p class="verdict ${ok ? "ok" : "bad"}">${ok ? "Both sides now hold the same key" : "Implicitly rejected: the key returned has nothing to do with K"}</p>
+  <dl class="kv"><dt>sender's K</dt><dd class="s">${M.hex(S.enc.K)}</dd><dt>receiver got</dt><dd class="s">${M.hex(r.K)}</dd></dl><p class="mut small">${ms.toFixed(1)} ms in this browser.</p></div>
+  ${rg("w − μ", `decryption noise, largest ${mx}; dashed = ±q/4`, r.noise, col("--noise"), 900, 832)}</div>`;
+}
+$("#bFlip").onclick = () => dec(true); $("#bDec").onclick = () => dec(false);
+
+/* charts: drawn at real pixel size */
+const draws = [];
+function chart(el, fn) { const svg = el.querySelector("svg"), d = () => fn(svg, svg.clientWidth, svg.clientHeight); const ro = new ResizeObserver(d); ro.observe(svg); draws.push(d); return d; }
+let noiseData = null;
+const drawNoise = chart($("#nFig"), (s, W, H) => {
+  if (!noiseData) { s.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="${col("--ink2")}" font-size="14">The histogram appears here</text>`; return; }
+  const lo = -950, hi = 950, X = v => 40 + (v - lo) / (hi - lo) * (W - 60), mx = Math.max(...noiseData.values()), Y = n => H - 30 - n / mx * (H - 60);
+  let o = `<line x1="40" x2="${W - 20}" y1="${H - 30}" y2="${H - 30}" stroke="${col("--rule")}"/>`;
+  for (const [b, n] of noiseData) o += `<rect x="${X(b)}" y="${Y(n)}" width="${Math.max(1, X(b + 16) - X(b) - 1)}" height="${H - 30 - Y(n)}" fill="${col("--noise")}"/>`;
+  for (const v of [-832, 832]) o += `<line x1="${X(v)}" x2="${X(v)}" y1="14" y2="${H - 30}" stroke="${col("--coral")}" stroke-dasharray="4 3"/><text x="${X(v) + (v < 0 ? 5 : -5)}" y="26" font-size="13" fill="${col("--coral")}" text-anchor="${v < 0 ? "start" : "end"}">${v < 0 ? "−q/4" : "q/4"}</text>`;
+  for (const t of W < 520 ? [-800, 0, 800] : [-800, -400, 0, 400, 800]) o += `<text x="${X(t)}" y="${H - 10}" font-size="13" fill="${col("--ink2")}" text-anchor="middle">${t}</text>`;
+  s.innerHTML = o;
+});
+$("#bNoise").onclick = async () => {
+  const b = $("#bNoise"), n = +$("#nTr").value, p = S.p, h = new Map(); let mxv = 0; b.disabled = true;
+  for (let i = 0; i < n; i++) {
+    const kg = M.kpkeKeyGen(p, M.rand(32)), c = M.kpkeEncrypt(p, kg.ek, new Uint8Array(32), M.rand(32));
+    for (const x of M.kpkeDecryptW(p, kg.dk, c)) { const v = M.centered(x), k = Math.floor(v / 16) * 16; h.set(k, (h.get(k) || 0) + 1); mxv = Math.max(mxv, Math.abs(v)); }
+    if (i % 5 === 4) { $("#nProg").textContent = `${i + 1} of ${n} encryptions`; await tick(); }
+  }
+  noiseData = h; drawNoise(); b.disabled = false; $("#nProg").textContent = "";
+  $("#nTxt").textContent = `${p.name}: ${n * 256} coefficients, largest |noise| ${mxv}, ${(832 / mxv).toFixed(1)}× inside the limit. FIPS 203 puts the real failure rate near 2⁻¹³⁹ to 2⁻¹⁷⁵, far too rare to see by sampling.`;
+};
+
+/* handshake with WebCrypto HKDF and AES-GCM */
+const enc = new TextEncoder(), decd = new TextDecoder();
+async function keys(K, cn, sn, th, param) {
+  const ikm = await crypto.subtle.importKey("raw", K, "HKDF", false, ["deriveBits"]);
+  const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: M.cat(cn, sn), info: M.cat(enc.encode("mlkem-lab/1 key schedule|" + param + "|"), M.sha3_256(th)) }, ikm, 512));
+  const imp = b => crypto.subtle.importKey("raw", b, "AES-GCM", false, ["encrypt", "decrypt"]);
+  return { c2s: await imp(bits.subarray(0, 32)), s2c: await imp(bits.subarray(32)) };
+}
+const seal = (k, pt) => crypto.subtle.encrypt({ name: "AES-GCM", iv: new Uint8Array(12) }, k, enc.encode(pt)).then(b => new Uint8Array(b));
+const open = (k, ct) => crypto.subtle.decrypt({ name: "AES-GCM", iv: new Uint8Array(12) }, k, ct).then(b => decd.decode(b));
+async function session(p, tamper) {
+  const cn = M.rand(32), sn = M.rand(32), kg = M.keygen(p), e = M.encaps(p, kg.ek), ct = e.ct.slice();
+  if (tamper) ct[0] ^= 1;
+  const th = M.cat(cn, sn, kg.ek, e.ct), thS = M.cat(cn, sn, kg.ek, ct);
+  return { kg, client: await keys(e.K, cn, sn, th, p.name), server: await keys(M.decaps(p, kg.dk, ct).K, cn, sn, thS, p.name), sizes: [34, 34 + p.ek + 16, p.ct + 17] };
+}
+const line = (a, b, label, bytes, note, mal) => { const right = b === "Client" || (a === "Server"); const L = right ? b : a, R = right ? a : b;
+  return `<li><span class="w">${L}</span><span class="a ${mal ? "m" : ""}">${right ? "◀ " : ""}${label}${right ? "" : " ▶"} <small>${bytes} B ${note}</small></span><span class="w r">${R}</span></li>`; };
+async function hs(mode) {
+  const p = S.p, msg = $("#msg").value || "hello", o = $("#hOut");
+  try {
+    if (mode === "mitm") {
+      const a = await session(p), b = await session(p);
+      const r1 = await seal(a.client.c2s, msg), stolen = await open(a.server.c2s, r1);
+      const r2 = await seal(b.client.c2s, stolen + " [edited by Mallory]"), got = await open(b.server.c2s, r2);
+      o.innerHTML = `<ol class="seq">${line("Client", "Mallory", "ClientHello", 34, "", 1)}${line("Mallory", "Client", "ServerHello", a.sizes[1], "Mallory's own key", 1)}${line("Client", "Mallory", "ClientKEM", a.sizes[2], "", 1)}${line("Mallory", "Server", "ClientHello", 34, "posing as client", 1)}${line("Server", "Mallory", "ServerHello", b.sizes[1], "", 1)}${line("Mallory", "Server", "ClientKEM", b.sizes[2], "", 1)}${line("Client", "Mallory", "AES-GCM record", r1.length, "", 1)}${line("Mallory", "Server", "AES-GCM record", r2.length, "re-encrypted", 1)}</ol>
+      <p class="verdict bad">Both handshakes succeeded, and Mallory read everything</p><dl class="kv"><dt>Mallory read</dt><dd class="s">${esc(stolen)}</dd><dt>server received</dt><dd>${esc(got)}</dd></dl>`;
+      return;
+    }
+    const s = await session(p, mode === "tamper"), r = await seal(s.client.c2s, msg);
+    let got, ok = true; try { got = await open(s.server.c2s, r); } catch { ok = false; }
+    o.innerHTML = `<ol class="seq">${line("Client", "Server", "ClientHello", 34, "nonce")}${line("Server", "Client", "ServerHello", s.sizes[1], "fresh public key")}${line("Client", "Server", "ClientKEM", s.sizes[2], mode === "tamper" ? "one bit flipped in transit" : "ciphertext", mode === "tamper")}${line("Client", "Server", "AES-GCM record", r.length, "")}</ol>
+    <p class="verdict ${ok ? "ok" : "bad"}">${ok ? "Keys match: the server decrypted the record" : "The server could not authenticate the record: implicit rejection gave it a different key"}</p>${ok ? `<dl class="kv"><dt>server received</dt><dd>${esc(got)}</dd></dl>` : ""}`;
+  } catch (err) { o.innerHTML = `<p class="verdict bad">${esc(err.message)}</p>`; }
+}
+$("#hHon").onclick = () => hs("honest"); $("#hTam").onclick = () => hs("tamper"); $("#hMit").onclick = () => hs("mitm");
+
+/* NIST vectors, run live */
+$("#bNist").onclick = async () => {
+  const b = $("#bNist"), pr = $("#nistProg"); b.disabled = true;
+  try {
+    const files = ["ML-KEM-keyGen-FIPS203.json", "ML-KEM-encapDecap-FIPS203.json"], docs = [];
+    for (const f of files) { pr.textContent = `Loading ${f}…`; const r = await fetch(f); if (!r.ok) throw new Error(`${f}: ${r.status}`); docs.push(await r.json()); }
+    const tally = new Map(), u = h => M.unhex(h.toLowerCase()); let done = 0, pass = 0; const total = docs.reduce((a, d) => a + d.testGroups.reduce((x, g) => x + g.tests.length, 0), 0);
+    const t0 = performance.now();
+    for (const d of docs) for (const g of d.testGroups) { const p = M.PARAMS[g.parameterSet], fn = g.function || "keyGen";
+      for (const t of g.tests) { let ok;
+        if (fn === "keyGen") { const r = M.keygenInternal(p, u(t.d), u(t.z)); ok = M.hex(r.ek) === t.ek.toLowerCase() && M.hex(r.dk) === t.dk.toLowerCase(); }
+        else if (fn === "encapsulation") { const r = M.encapsInternal(p, u(t.ek), u(t.m)); ok = M.hex(r.ct) === t.c.toLowerCase() && M.hex(r.K) === t.k.toLowerCase(); }
+        else if (fn === "decapsulation") ok = M.hex(M.decapsInternal(p, u(t.dk), u(t.c)).K) === t.k.toLowerCase();
+        else if (fn === "encapsulationKeyCheck") ok = (M.checkEk(p, u(t.ek)) === null) === t.testPassed;
+        else if (fn === "decapsulationKeyCheck") ok = (M.checkDk(p, u(t.dk)) === null) === t.testPassed;
+        const key = fn + "|" + g.parameterSet, v = tally.get(key) || [0, 0]; v[ok ? 0 : 1]++; tally.set(key, v); pass += ok ? 1 : 0;
+        if (++done % 10 === 0) { pr.textContent = `${done} of ${total}`; await tick(); } } }
+    pr.textContent = `${pass} of ${total} passed in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+    $("#nistOut").innerHTML = `<p class="verdict ${pass === total ? "ok" : "bad"}">${pass} of ${total} official test cases pass in your browser</p><table class="stack"><thead><tr><th>Function</th><th>Parameter set</th><th>Pass</th><th>Fail</th></tr></thead><tbody>${[...tally].map(([k, v]) => { const [f, s] = k.split("|"); return `<tr><td>${f}</td><td>${s}</td><td>${v[0]}</td><td>${v[1]}</td></tr>`; }).join("")}</tbody></table>`;
+  } catch (err) { pr.textContent = "Could not run: " + err.message; }
+  b.disabled = false;
+};
+
+/* recorded results from the project's Windows run */
+const IMPL = { core: ["pure Python", "--sec"], liboqs: ["liboqs (C)", "--pub"], pyca: ["pyca/cryptography", "--noise"] };
+const BENCH = { // median µs, p95 µs
+  core: { "ML-KEM-512": [[5559.1, 5989.2], [6418.3, 6600.1], [9368.4, 9556.4]], "ML-KEM-768": [[8216.6, 8412.4], [9167.8, 9560.3], [13391.0, 13556.2]], "ML-KEM-1024": [[11824.0, 11969.0], [12474.2, 12728.3], [18132.5, 19087.6]] },
+  liboqs: { "ML-KEM-512": [[32.6, 35.7], [37.0, 39.8], [45.2, 47.6]], "ML-KEM-768": [[49.1, 53.0], [51.2, 55.5], [62.1, 66.6]], "ML-KEM-1024": [[67.5, 72.4], [68.8, 72.6], [83.5, 87.5]] },
+  pyca: { "ML-KEM-768": [[170.8, 176.3], [56.3, 59.2], [62.0, 62.9]], "ML-KEM-1024": [[238.5, 246.4], [80.2, 84.2], [81.9, 83.7]] } };
+const CONC = { levels: [1, 2, 4, 8, 16], core: [12.3, 12.7, 13.6, 12.8, 13.5], liboqs: [127.1, 399.9, 543.2, 541.9, 534.8], pyca: [120.3, 360.1, 378.9, 388.6, 385.8] };
+const OPS = ["keygen", "encaps", "decaps"];
+$("#lg").innerHTML = Object.entries(IMPL).map(([k, [n, c]]) => `<span><i style="background:${col(c)}"></i>${n}</span>`).join("");
+chart($("#cLat"), (s, W, H) => {
+  const set = "ML-KEM-768", L = 52, B = H - 34, lo = 20, hi = 30000, Y = v => B - (Math.log10(v) - Math.log10(lo)) / (Math.log10(hi) - Math.log10(lo)) * (B - 12);
+  const impls = Object.keys(BENCH).filter(k => BENCH[k][set]), gw = (W - L - 10) / 3, bw = Math.min(42, gw / (impls.length + 1));
+  let o = ""; for (const t of [30, 100, 300, 1000, 3000, 10000, 30000]) o += `<line x1="${L}" x2="${W - 6}" y1="${Y(t)}" y2="${Y(t)}" stroke="${col("--rule")}"/><text x="${L - 6}" y="${Y(t) + 4}" font-size="12" text-anchor="end" fill="${col("--ink2")}">${t >= 1000 ? t / 1000 + " ms" : t + " µs"}</text>`;
+  OPS.forEach((op, i) => { const x0 = L + i * gw + (gw - bw * impls.length) / 2;
+    impls.forEach((k, j) => { const [m, p95] = BENCH[k][set][i], x = x0 + j * bw;
+      o += `<rect x="${x + 2}" y="${Y(m)}" width="${bw - 4}" height="${B - Y(m)}" rx="3" fill="${col(IMPL[k][1])}"><title>${IMPL[k][0]} ${op}: median ${m} µs, p95 ${p95} µs</title></rect>`; });
+    o += `<text x="${L + i * gw + gw / 2}" y="${H - 12}" font-size="13" text-anchor="middle" fill="${col("--ink")}">${op}</text>`; });
+  s.innerHTML = o;
+});
+chart($("#cConc"), (s, W, H) => {
+  const L = 52, B = H - 34, lo = 10, hi = 700, X = i => L + 10 + i * (W - L - 60) / 4, Y = v => B - (Math.log10(v) - 1) / (Math.log10(hi) - 1) * (B - 12);
+  let o = ""; for (const t of [10, 30, 100, 300]) o += `<line x1="${L}" x2="${W - 6}" y1="${Y(t)}" y2="${Y(t)}" stroke="${col("--rule")}"/><text x="${L - 6}" y="${Y(t) + 4}" font-size="12" text-anchor="end" fill="${col("--ink2")}">${t}/s</text>`;
+  CONC.levels.forEach((c, i) => o += `<text x="${X(i)}" y="${H - 12}" font-size="13" text-anchor="middle" fill="${col("--ink2")}">${c}${i === 4 && W > 420 ? " clients" : ""}</text>`);
+  for (const k of ["core", "liboqs", "pyca"]) { const c = col(IMPL[k][1]), pts = CONC[k].map((v, i) => [X(i), Y(v)]);
+    o += `<polyline points="${pts.map(p => p.join(",")).join(" ")}" fill="none" stroke="${c}" stroke-width="2.5"/>` + pts.map(([x, y], i) => `<circle cx="${x}" cy="${y}" r="4.5" fill="${c}" stroke="${col("--bg")}" stroke-width="2"><title>${IMPL[k][0]}, ${CONC.levels[i]} clients: ${CONC[k][i]}/s</title></circle>`).join(""); }
+  s.innerHTML = o;
+});
+$("#tBench").innerHTML = `<table class="stack"><thead><tr><th>Implementation</th><th>Set</th>${OPS.map(o => `<th>${o}</th>`).join("")}</tr></thead><tbody>${Object.entries(BENCH).flatMap(([k, sets]) => Object.entries(sets).map(([set, v]) => `<tr><td>${IMPL[k][0]}</td><td>${set}</td>${v.map(([m, p]) => `<td>${m.toLocaleString()} (${p.toLocaleString()})</td>`).join("")}</tr>`)).join("")}</tbody></table>`;
+const ratio = (op, set) => BENCH.core[set][op][0] / BENCH.liboqs[set][op][0];
+const rs = Object.keys(BENCH.core).flatMap(set => [0, 1, 2].map(i => ratio(i, set)));
+$("#findings").innerHTML = [
+  `Pure Python is ${Math.min(...rs).toFixed(0)}–${Math.max(...rs).toFixed(0)}× slower than liboqs for every operation and set: the interpreter, not the algorithm.`,
+  `Going from ML-KEM-512 to ML-KEM-1024 costs about ${(BENCH.liboqs["ML-KEM-1024"][0][0] / BENCH.liboqs["ML-KEM-512"][0][0]).toFixed(1)}× in liboqs and ${(BENCH.core["ML-KEM-1024"][0][0] / BENCH.core["ML-KEM-512"][0][0]).toFixed(1)}× in Python: the same scaling, so it belongs to the algorithm.`,
+  `Decapsulation is the dearest operation (${(BENCH.core["ML-KEM-768"][2][0] / BENCH.core["ML-KEM-768"][1][0]).toFixed(2)}× encapsulation in Python) because it re-encrypts: the price of the Fujisaki–Okamoto transform.`,
+  `pyca/cryptography generates keys ${(BENCH.pyca["ML-KEM-768"][0][0] / BENCH.liboqs["ML-KEM-768"][0][0]).toFixed(1)}× slower than liboqs, while their encapsulation and decapsulation are close.`,
+  `A whole handshake with one AES-GCM record took 2.5–2.8 ms (median) with liboqs and 54–100 ms in pure Python. Before TCP_NODELAY was set, every handshake took about 43 ms whatever the backend: Nagle's algorithm and delayed ACKs, not cryptography.`,
+  `With more clients, pure Python stays flat at about 13 handshakes/s; liboqs rises about 4× to roughly 540/s at four clients and pyca about 3× to roughly 385/s, then both plateau.`,
+  `All 240 official NIST cases pass in Python; liboqs also passes every case its Python wrapper can run, and enforces the FIPS 203 input checks itself.`,
+].map(t => `<li>${t}</li>`).join("");
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => draws.forEach(d => d()));
+new MutationObserver(() => draws.forEach(d => d())).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+}
+</script>
+</body>
+</html>
